@@ -1,0 +1,25 @@
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: orderhub
+      MYSQL_USER: orderhub
+      MYSQL_PASSWORD: orderhub
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    ports: ["3306:3306"]
+    volumes: ["db-data:/var/lib/mysql"]
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -h 127.0.0.1 -uorderhub -porderhub -e 'select 1' orderhub"]
+      interval: 5s
+      retries: 20
+  api:
+    build: .
+    environment:
+      DB_URL: jdbc:mysql://db:3306/orderhub
+      DB_USER: orderhub
+      DB_PASSWORD: orderhub
+    ports: ["8080:8080"]
+    depends_on:
+      db: { condition: service_healthy }
+volumes:
+  db-data:
