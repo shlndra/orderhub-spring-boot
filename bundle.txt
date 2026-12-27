@@ -1,0 +1,1068 @@
+@@@ .github/workflows/ci.yml
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21", cache: maven }
+      - run: mvn -B verify
+@@@ .gitignore
+target/
+.idea/
+*.iml
+.vscode/
+.DS_Store
+@@@ Dockerfile
+FROM maven:3.9-eclipse-temurin-21 AS build
+WORKDIR /app
+COPY pom.xml .
+RUN mvn -q dependency:go-offline
+COPY src ./src
+RUN mvn -q package -DskipTests
+
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+COPY --from=build /app/target/orderhub-1.0.0.jar app.jar
+EXPOSE 8080
+ENTRYPOINT ["java", "-jar", "app.jar"]
+@@@ README.md
+# OrderHub
+
+Order and inventory REST API for a small e-commerce store, built with **Java 21, Spring Boot, Spring Data JPA (Hibernate) and MySQL**.
+
+The main problem it solves: when several people order the last units at the same time, stock must never go below zero.
+
+## How it works
+
+- **Placing an order** locks the product rows, checks the stock, reserves it and saves the order in one transaction. If any line fails, everything rolls back.
+- **Cancelling** returns the units to stock. The order row is locked first, so two cancel requests cannot return them twice.
+- **Order status** follows fixed steps: `PLACED -> SHIPPED -> DELIVERED`, or `PLACED -> CANCELLED`.
+- **Prices** are copied to the order line, so later price changes do not alter old orders.
+- **Errors** return a JSON problem response with status 400, 404 or 409.
+
+## Run it
+
+With Docker (starts MySQL too):
+
+```bash
+docker compose up --build
+```
+
+Without Docker, start MySQL yourself, set `DB_URL`, `DB_USER` and `DB_PASSWORD`, then:
+
+```bash
+mvn spring-boot:run
+```
+
+## Test it
+
+```bash
+mvn verify
+```
+
+Tests use an in-memory H2 database, so MySQL is not needed. They include one where 12 parallel buyers try to buy 5 units.
+
+## API
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `POST` | `/api/products` | Create a product |
+| `GET` | `/api/products?page=0&size=20` | List products |
+| `GET` | `/api/products/{id}` | Get a product |
+| `POST` | `/api/products/{id}/restock` | Add stock |
+| `POST` | `/api/orders` | Place an order |
+| `GET` | `/api/orders?status=PLACED` | List orders |
+| `GET` | `/api/orders/{id}` | Get an order with its items |
+| `PATCH` | `/api/orders/{id}/status` | Ship, deliver or cancel |
+
+```bash
+curl -X POST localhost:8080/api/products -H 'Content-Type: application/json' \
+  -d '{"sku":"SHIRT-1","name":"Shirt","price":499.00,"stock":5}'
+
+curl -X POST localhost:8080/api/orders -H 'Content-Type: application/json' \
+  -d '{"customerEmail":"buyer@example.com","items":[{"productId":1,"quantity":2}]}'
+```
+
+## Not included
+
+There is no login or payment step, so do not expose it publicly as it is. Hibernate manages the tables; a production version would use Flyway migrations.
+@@@ docker-compose.yml
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: orderhub
+      MYSQL_USER: orderhub
+      MYSQL_PASSWORD: orderhub
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    ports: ["3306:3306"]
+    volumes: ["db-data:/var/lib/mysql"]
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -h 127.0.0.1 -uorderhub -porderhub -e 'select 1' orderhub"]
+      interval: 5s
+      retries: 20
+  api:
+    build: .
+    environment:
+      DB_URL: jdbc:mysql://db:3306/orderhub
+      DB_USER: orderhub
+      DB_PASSWORD: orderhub
+    ports: ["8080:8080"]
+    depends_on:
+      db: { condition: service_healthy }
+volumes:
+  db-data:
+@@@ pom.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>3.5.16</version>
+    <relativePath/>
+  </parent>
+  <groupId>com.shailender</groupId>
+  <artifactId>orderhub</artifactId>
+  <version>1.0.0</version>
+  <name>orderhub</name>
+  <description>Order and inventory REST API for a small e-commerce store</description>
+  <properties>
+    <java.version>21</java.version>
+  </properties>
+  <dependencies>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-jpa</artifactId></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-validation</artifactId></dependency>
+    <dependency><groupId>com.mysql</groupId><artifactId>mysql-connector-j</artifactId><scope>runtime</scope></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
+    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>test</scope></dependency>
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId></plugin>
+    </plugins>
+  </build>
+</project>
+@@@ M/OrderHubApplication.java
+package ~P;
+
+~Sboot.SpringApplication;
+~Sboot.autoconfigure.SpringBootApplication;
+
+@SpringBootApplication
+public class OrderHubApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(OrderHubApplication.class, args);
+    }
+}
+@@@ M/common/ApiExceptionHandler.java
+package ~P.common;
+
+~Shttp.HttpStatus;
+~Shttp.ProblemDetail;
+~Sweb.bind.MethodArgumentNotValidException;
+~Sweb.bind.annotation.ExceptionHandler;
+~Sweb.bind.annotation.RestControllerAdvice;
+
+import java.util.Map;
+import java.util.TreeMap;
+
+/** Turns exceptions into RFC 9457 problem responses with the right status code. */
+@RestControllerAdvice
+public class ApiExceptionHandler {
+
+    @ExceptionHandler(NotFoundException.class)
+    public ProblemDetail notFound(NotFoundException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    @ExceptionHandler(ConflictException.class)
+    public ProblemDetail conflict(ConflictException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ProblemDetail invalid(MethodArgumentNotValidException ex) {
+        Map<String, String> errors = new TreeMap<>();
+        ex.getBindingResult().getFieldErrors().forEach(e -> errors.put(e.getField(), e.getDefaultMessage()));
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Request is not valid");
+        problem.setProperty("errors", errors);
+        return problem;
+    }
+}
+@@@ M/common/ConflictException.java
+package ~P.common;
+
+public class ConflictException extends RuntimeException {
+    public ConflictException(String message) {
+        super(message);
+    }
+}
+@@@ M/common/NotFoundException.java
+package ~P.common;
+
+public class NotFoundException extends RuntimeException {
+    public NotFoundException(String message) {
+        super(message);
+    }
+}
+@@@ M/common/PageResponse.java
+package ~P.common;
+
+~Sdata.domain.Page;
+
+import java.util.List;
+
+public record PageResponse<T>(List<T> content, int page, int size, long totalElements, int totalPages) {
+
+    public static <T> PageResponse<T> from(Page<T> p) {
+        return new PageResponse<>(p.getContent(), p.getNumber(), p.getSize(), p.getTotalElements(), p.getTotalPages());
+    }
+}
+@@@ M/order/CustomerOrder.java
+package ~P.order;
+
+import ~P.common.ConflictException;
+import ~P.product.Product;
+~Jpersistence.CascadeType;
+~Jpersistence.Column;
+~Jpersistence.Entity;
+~Jpersistence.EnumType;
+~Jpersistence.Enumerated;
+~Jpersistence.GeneratedValue;
+~Jpersistence.GenerationType;
+~Jpersistence.Id;
+~Jpersistence.OneToMany;
+~Jpersistence.Table;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+
+@Entity
+@Table(name = "orders")
+public class CustomerOrder {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(name = "customer_email", nullable = false)
+    private String customerEmail;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private OrderStatus status = OrderStatus.PLACED;
+
+    @Column(nullable = false, precision = 14, scale = 2)
+    private BigDecimal total = BigDecimal.ZERO;
+
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt = Instant.now();
+
+    @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<OrderItem> items = new ArrayList<>();
+
+    /** Required by JPA. */
+    protected CustomerOrder() {
+    }
+
+    public CustomerOrder(String customerEmail) {
+        this.customerEmail = customerEmail;
+    }
+
+    /** Reserves the stock and records the current price. */
+    public void addItem(Product product, int quantity) {
+        product.reserve(quantity);
+        OrderItem item = new OrderItem(this, product, quantity);
+        items.add(item);
+        total = total.add(item.lineTotal());
+    }
+
+    public void moveTo(OrderStatus next) {
+        if (!status.canMoveTo(next)) {
+            throw new ConflictException("Order cannot move from " + status + " to " + next);
+        }
+        status = next;
+    }
+
+    public Long getId() { return id; }
+    public String getCustomerEmail() { return customerEmail; }
+    public OrderStatus getStatus() { return status; }
+    public BigDecimal getTotal() { return total; }
+    public Instant getCreatedAt() { return createdAt; }
+    public List<OrderItem> getItems() { return List.copyOf(items); }
+}
+@@@ M/order/OrderController.java
+package ~P.order;
+
+import ~P.common.PageResponse;
+~Jvalidation.Valid;
+~Sdata.domain.Pageable;
+~Shttp.HttpStatus;
+~Sweb.bind.annotation.GetMapping;
+~Sweb.bind.annotation.PatchMapping;
+~Sweb.bind.annotation.PathVariable;
+~Sweb.bind.annotation.PostMapping;
+~Sweb.bind.annotation.RequestBody;
+~Sweb.bind.annotation.RequestMapping;
+~Sweb.bind.annotation.RequestParam;
+~Sweb.bind.annotation.ResponseStatus;
+~Sweb.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/orders")
+public class OrderController {
+
+    private final OrderService service;
+
+    public OrderController(OrderService service) {
+        this.service = service;
+    }
+
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    public OrderResponse place(@Valid @RequestBody OrderRequest request) {
+        return service.place(request);
+    }
+
+    @GetMapping
+    public PageResponse<OrderSummary> list(@RequestParam(name = "status", required = false) OrderStatus status,
+                                           Pageable pageable) {
+        return service.list(status, pageable);
+    }
+
+    @GetMapping("/{id}")
+    public OrderResponse get(@PathVariable("id") Long id) {
+        return service.get(id);
+    }
+
+    @PatchMapping("/{id}/status")
+    public OrderResponse changeStatus(@PathVariable("id") Long id, @Valid @RequestBody StatusRequest request) {
+        return service.changeStatus(id, request.status());
+    }
+}
+@@@ M/order/OrderItem.java
+package ~P.order;
+
+import ~P.product.Product;
+~Jpersistence.Column;
+~Jpersistence.Entity;
+~Jpersistence.FetchType;
+~Jpersistence.GeneratedValue;
+~Jpersistence.GenerationType;
+~Jpersistence.Id;
+~Jpersistence.JoinColumn;
+~Jpersistence.ManyToOne;
+~Jpersistence.Table;
+
+import java.math.BigDecimal;
+
+@Entity
+@Table(name = "order_items")
+public class OrderItem {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "order_id")
+    private CustomerOrder order;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "product_id")
+    private Product product;
+
+    @Column(nullable = false)
+    private int quantity;
+
+    /** Price when the order was placed; later price changes must not alter old orders. */
+    @Column(name = "unit_price", nullable = false, precision = 12, scale = 2)
+    private BigDecimal unitPrice;
+
+    /** Required by JPA. */
+    protected OrderItem() {
+    }
+
+    OrderItem(CustomerOrder order, Product product, int quantity) {
+        this.order = order;
+        this.product = product;
+        this.quantity = quantity;
+        this.unitPrice = product.getPrice();
+    }
+
+    public BigDecimal lineTotal() {
+        return unitPrice.multiply(BigDecimal.valueOf(quantity));
+    }
+
+    public Product getProduct() { return product; }
+    public int getQuantity() { return quantity; }
+    public BigDecimal getUnitPrice() { return unitPrice; }
+}
+@@@ M/order/OrderRepository.java
+package ~P.order;
+
+~Jpersistence.LockModeType;
+~Sdata.domain.Page;
+~Sdata.domain.Pageable;
+~Sdata.jpa.repository.EntityGraph;
+~Sdata.jpa.repository.JpaRepository;
+~Sdata.jpa.repository.Lock;
+~Sdata.jpa.repository.Query;
+~Sdata.repository.query.Param;
+
+import java.util.Optional;
+
+public interface OrderRepository extends JpaRepository<CustomerOrder, Long> {
+
+    /** Loads the items and products in one query instead of one query per item. */
+    @EntityGraph(attributePaths = {"items", "items.product"})
+    Optional<CustomerOrder> findWithItemsById(Long id);
+
+    /** Locks the order, so two cancel requests cannot both return the stock. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select o from CustomerOrder o where o.id = :id")
+    Optional<CustomerOrder> findForUpdate(@Param("id") Long id);
+
+    Page<CustomerOrder> findByStatus(OrderStatus status, Pageable pageable);
+}
+@@@ M/order/OrderRequest.java
+package ~P.order;
+
+~Jvalidation.Valid;
+~Jvalidation.constraints.Email;
+~Jvalidation.constraints.NotBlank;
+~Jvalidation.constraints.NotEmpty;
+~Jvalidation.constraints.NotNull;
+~Jvalidation.constraints.Positive;
+
+import java.util.List;
+
+public record OrderRequest(
+        @NotBlank @Email String customerEmail,
+        @NotEmpty List<@NotNull @Valid Line> items) {
+
+    public record Line(@NotNull Long productId, @Positive int quantity) {
+    }
+}
+@@@ M/order/OrderResponse.java
+package ~P.order;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
+
+public record OrderResponse(Long id, String customerEmail, OrderStatus status, BigDecimal total,
+                            Instant createdAt, List<Item> items) {
+
+    public record Item(Long productId, String sku, int quantity, BigDecimal unitPrice, BigDecimal lineTotal) {
+    }
+
+    static OrderResponse from(CustomerOrder order) {
+        List<Item> items = order.getItems().stream()
+                .map(i -> new Item(i.getProduct().getId(), i.getProduct().getSku(), i.getQuantity(),
+                        i.getUnitPrice(), i.lineTotal()))
+                .toList();
+        return new OrderResponse(order.getId(), order.getCustomerEmail(), order.getStatus(), order.getTotal(),
+                order.getCreatedAt(), items);
+    }
+}
+@@@ M/order/OrderService.java
+package ~P.order;
+
+import ~P.common.NotFoundException;
+import ~P.common.PageResponse;
+import ~P.product.Product;
+import ~P.product.ProductRepository;
+~Sdata.domain.Page;
+~Sdata.domain.Pageable;
+~Sstereotype.Service;
+~Stransaction.annotation.Transactional;
+
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+@Service
+public class OrderService {
+
+    private final OrderRepository orders;
+    private final ProductRepository products;
+
+    public OrderService(OrderRepository orders, ProductRepository products) {
+        this.orders = orders;
+        this.products = products;
+    }
+
+    /** All or nothing: if any line is out of stock, the transaction rolls back every reservation. */
+    @Transactional
+    public OrderResponse place(OrderRequest request) {
+        // The same product may appear on two lines, so add the quantities together first.
+        Map<Long, Integer> quantities = new TreeMap<>();
+        for (OrderRequest.Line line : request.items()) {
+            quantities.merge(line.productId(), line.quantity(), Math::addExact);
+        }
+        Map<Long, Product> locked = lockProducts(quantities);
+
+        CustomerOrder order = new CustomerOrder(request.customerEmail());
+        quantities.forEach((productId, quantity) -> {
+            Product product = locked.get(productId);
+            if (product == null) {
+                throw new NotFoundException("Product not found: " + productId);
+            }
+            order.addItem(product, quantity);
+        });
+        return OrderResponse.from(orders.save(order));
+    }
+
+    @Transactional(readOnly = true)
+    public OrderResponse get(Long id) {
+        return orders.findWithItemsById(id).map(OrderResponse::from).orElseThrow(() -> notFound(id));
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<OrderSummary> list(OrderStatus status, Pageable pageable) {
+        Page<CustomerOrder> page = status == null ? orders.findAll(pageable) : orders.findByStatus(status, pageable);
+        return PageResponse.from(page.map(OrderSummary::from));
+    }
+
+    /** Cancelling an order returns its units to stock. */
+    @Transactional
+    public OrderResponse changeStatus(Long id, OrderStatus next) {
+        CustomerOrder order = orders.findForUpdate(id).orElseThrow(() -> notFound(id));
+        order.moveTo(next);
+        if (next == OrderStatus.CANCELLED) {
+            Map<Long, Integer> quantities = new TreeMap<>();
+            order.getItems().forEach(i -> quantities.merge(i.getProduct().getId(), i.getQuantity(), Integer::sum));
+            Map<Long, Product> locked = lockProducts(quantities);
+            quantities.forEach((productId, quantity) -> locked.get(productId).restock(quantity));
+        }
+        return OrderResponse.from(order);
+    }
+
+    private Map<Long, Product> lockProducts(Map<Long, Integer> quantities) {
+        return products.findAllForUpdate(quantities.keySet()).stream()
+                .collect(Collectors.toMap(Product::getId, Function.identity()));
+    }
+
+    private static NotFoundException notFound(Long id) {
+        return new NotFoundException("Order not found: " + id);
+    }
+}
+@@@ M/order/OrderStatus.java
+package ~P.order;
+
+public enum OrderStatus {
+    PLACED, SHIPPED, DELIVERED, CANCELLED;
+
+    /** PLACED can ship or be cancelled, SHIPPED can only be delivered, and the rest are final. */
+    public boolean canMoveTo(OrderStatus next) {
+        return switch (this) {
+            case PLACED -> next == SHIPPED || next == CANCELLED;
+            case SHIPPED -> next == DELIVERED;
+            case DELIVERED, CANCELLED -> false;
+        };
+    }
+}
+@@@ M/order/OrderSummary.java
+package ~P.order;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+
+/** List view of an order. It has no items, so listing orders does not load them. */
+public record OrderSummary(Long id, String customerEmail, OrderStatus status, BigDecimal total, Instant createdAt) {
+
+    static OrderSummary from(CustomerOrder o) {
+        return new OrderSummary(o.getId(), o.getCustomerEmail(), o.getStatus(), o.getTotal(), o.getCreatedAt());
+    }
+}
+@@@ M/order/StatusRequest.java
+package ~P.order;
+
+~Jvalidation.constraints.NotNull;
+
+public record StatusRequest(@NotNull OrderStatus status) {
+}
+@@@ M/product/Product.java
+package ~P.product;
+
+import ~P.common.ConflictException;
+~Jpersistence.Column;
+~Jpersistence.Entity;
+~Jpersistence.GeneratedValue;
+~Jpersistence.GenerationType;
+~Jpersistence.Id;
+~Jpersistence.Table;
+
+import java.math.BigDecimal;
+
+@Entity
+@Table(name = "products")
+public class Product {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(nullable = false, unique = true, length = 40)
+    private String sku;
+
+    @Column(nullable = false, length = 120)
+    private String name;
+
+    @Column(nullable = false, precision = 12, scale = 2)
+    private BigDecimal price;
+
+    @Column(nullable = false)
+    private int stock;
+
+    /** Required by JPA. */
+    protected Product() {
+    }
+
+    public Product(String sku, String name, BigDecimal price, int stock) {
+        this.sku = sku;
+        this.name = name;
+        this.price = price;
+        this.stock = stock;
+    }
+
+    /** Takes units out of stock, or fails without changing anything. */
+    public void reserve(int quantity) {
+        requirePositive(quantity);
+        if (quantity > stock) {
+            throw new ConflictException("Only " + stock + " left of " + sku);
+        }
+        stock -= quantity;
+    }
+
+    public void restock(int quantity) {
+        requirePositive(quantity);
+        stock += quantity;
+    }
+
+    private static void requirePositive(int quantity) {
+        if (quantity <= 0) {
+            throw new IllegalArgumentException("Quantity must be positive");
+        }
+    }
+
+    public Long getId() { return id; }
+    public String getSku() { return sku; }
+    public String getName() { return name; }
+    public BigDecimal getPrice() { return price; }
+    public int getStock() { return stock; }
+}
+@@@ M/product/ProductController.java
+package ~P.product;
+
+import ~P.common.PageResponse;
+~Jvalidation.Valid;
+~Sdata.domain.Pageable;
+~Shttp.HttpStatus;
+~Sweb.bind.annotation.GetMapping;
+~Sweb.bind.annotation.PathVariable;
+~Sweb.bind.annotation.PostMapping;
+~Sweb.bind.annotation.RequestBody;
+~Sweb.bind.annotation.RequestMapping;
+~Sweb.bind.annotation.ResponseStatus;
+~Sweb.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/products")
+public class ProductController {
+
+    private final ProductService service;
+
+    public ProductController(ProductService service) {
+        this.service = service;
+    }
+
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    public ProductResponse create(@Valid @RequestBody ProductRequest request) {
+        return service.create(request);
+    }
+
+    @GetMapping
+    public PageResponse<ProductResponse> list(Pageable pageable) {
+        return service.list(pageable);
+    }
+
+    @GetMapping("/{id}")
+    public ProductResponse get(@PathVariable("id") Long id) {
+        return service.get(id);
+    }
+
+    @PostMapping("/{id}/restock")
+    public ProductResponse restock(@PathVariable("id") Long id, @Valid @RequestBody RestockRequest request) {
+        return service.restock(id, request.quantity());
+    }
+}
+@@@ M/product/ProductRepository.java
+package ~P.product;
+
+~Jpersistence.LockModeType;
+~Sdata.jpa.repository.JpaRepository;
+~Sdata.jpa.repository.Lock;
+~Sdata.jpa.repository.Query;
+~Sdata.repository.query.Param;
+
+import java.util.Collection;
+import java.util.List;
+
+public interface ProductRepository extends JpaRepository<Product, Long> {
+
+    boolean existsBySku(String sku);
+
+    /**
+     * Locks the rows until the transaction ends, so two orders cannot sell the same unit.
+     * Rows are read in id order so that two orders lock them in the same sequence.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from Product p where p.id in :ids order by p.id")
+    List<Product> findAllForUpdate(@Param("ids") Collection<Long> ids);
+}
+@@@ M/product/ProductRequest.java
+package ~P.product;
+
+~Jvalidation.constraints.DecimalMin;
+~Jvalidation.constraints.Digits;
+~Jvalidation.constraints.NotBlank;
+~Jvalidation.constraints.NotNull;
+~Jvalidation.constraints.PositiveOrZero;
+~Jvalidation.constraints.Size;
+
+import java.math.BigDecimal;
+
+public record ProductRequest(
+        @NotBlank @Size(max = 40) String sku,
+        @NotBlank @Size(max = 120) String name,
+        @NotNull @DecimalMin("0.01") @Digits(integer = 10, fraction = 2) BigDecimal price,
+        @PositiveOrZero int stock) {
+}
+@@@ M/product/ProductResponse.java
+package ~P.product;
+
+import java.math.BigDecimal;
+
+public record ProductResponse(Long id, String sku, String name, BigDecimal price, int stock) {
+
+    static ProductResponse from(Product p) {
+        return new ProductResponse(p.getId(), p.getSku(), p.getName(), p.getPrice(), p.getStock());
+    }
+}
+@@@ M/product/ProductService.java
+package ~P.product;
+
+import ~P.common.ConflictException;
+import ~P.common.NotFoundException;
+import ~P.common.PageResponse;
+~Sdata.domain.Pageable;
+~Sstereotype.Service;
+~Stransaction.annotation.Transactional;
+
+import java.util.List;
+
+@Service
+public class ProductService {
+
+    private final ProductRepository products;
+
+    public ProductService(ProductRepository products) {
+        this.products = products;
+    }
+
+    @Transactional
+    public ProductResponse create(ProductRequest request) {
+        if (products.existsBySku(request.sku())) {
+            throw new ConflictException("SKU already exists: " + request.sku());
+        }
+        Product product = new Product(request.sku(), request.name(), request.price(), request.stock());
+        return ProductResponse.from(products.save(product));
+    }
+
+    @Transactional(readOnly = true)
+    public ProductResponse get(Long id) {
+        return products.findById(id).map(ProductResponse::from)
+                .orElseThrow(() -> new NotFoundException("Product not found: " + id));
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<ProductResponse> list(Pageable pageable) {
+        return PageResponse.from(products.findAll(pageable).map(ProductResponse::from));
+    }
+
+    @Transactional
+    public ProductResponse restock(Long id, int quantity) {
+        Product product = products.findAllForUpdate(List.of(id)).stream().findFirst()
+                .orElseThrow(() -> new NotFoundException("Product not found: " + id));
+        product.restock(quantity);
+        return ProductResponse.from(product);
+    }
+}
+@@@ M/product/RestockRequest.java
+package ~P.product;
+
+~Jvalidation.constraints.Positive;
+
+public record RestockRequest(@Positive int quantity) {
+}
+@@@ src/main/resources/application.properties
+spring.application.name=orderhub
+server.port=${PORT:8080}
+
+spring.datasource.url=${DB_URL:jdbc:mysql://localhost:3306/orderhub}
+spring.datasource.username=${DB_USER:orderhub}
+spring.datasource.password=${DB_PASSWORD:orderhub}
+
+# Hibernate creates and updates the tables. A larger project would use Flyway migrations.
+spring.jpa.hibernate.ddl-auto=update
+spring.jpa.open-in-view=false
+spring.data.web.pageable.max-page-size=100
+@@@ T/OrderApiTest.java
+package ~P;
+
+import ~P.common.ConflictException;
+import ~P.order.OrderRepository;
+import ~P.order.OrderRequest;
+import ~P.order.OrderResponse;
+import ~P.order.OrderService;
+import ~P.product.Product;
+import ~P.product.ProductRepository;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+~Sbeans.factory.annotation.Autowired;
+~Sboot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+~Sboot.test.context.SpringBootTest;
+~Shttp.MediaType;
+~Stest.web.servlet.MockMvc;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/** Full stack: HTTP, services, Hibernate and an in-memory database. */
+@SpringBootTest
+@AutoConfigureMockMvc
+class OrderApiTest {
+
+    @Autowired
+    private MockMvc mvc;
+    @Autowired
+    private OrderService service;
+    @Autowired
+    private OrderRepository orders;
+    @Autowired
+    private ProductRepository products;
+
+    private Long shirtId;
+    private Long capId;
+
+    @BeforeEach
+    void setUp() {
+        orders.deleteAll();
+        products.deleteAll();
+        shirtId = products.save(new Product("SHIRT-1", "Shirt", new BigDecimal("499.00"), 5)).getId();
+        capId = products.save(new Product("CAP-1", "Cap", new BigDecimal("199.00"), 1)).getId();
+    }
+
+    @Test
+    void placingAnOrderReturnsTheTotalAndReducesStock() throws Exception {
+        mvc.perform(post("/api/orders").contentType(MediaType.APPLICATION_JSON).content("""
+                        {"customerEmail":"buyer@example.com","items":[
+                          {"productId":%d,"quantity":2},{"productId":%d,"quantity":1}]}
+                        """.formatted(shirtId, capId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("PLACED"))
+                .andExpect(jsonPath("$.total").value(1197.0))
+                .andExpect(jsonPath("$.items.length()").value(2));
+
+        assertThat(stockOf(shirtId)).isEqualTo(3);
+        assertThat(stockOf(capId)).isZero();
+    }
+
+    @Test
+    void ifOneLineIsOutOfStockNothingIsReserved() throws Exception {
+        mvc.perform(post("/api/orders").contentType(MediaType.APPLICATION_JSON).content("""
+                        {"customerEmail":"buyer@example.com","items":[
+                          {"productId":%d,"quantity":2},{"productId":%d,"quantity":9}]}
+                        """.formatted(shirtId, capId)))
+                .andExpect(status().isConflict());
+
+        assertThat(stockOf(shirtId)).isEqualTo(5);
+        assertThat(orders.count()).isZero();
+    }
+
+    @Test
+    void cancellingReturnsTheStockOnce() throws Exception {
+        OrderResponse order = service.place(request(shirtId, 2));
+        String cancel = "{\"status\":\"CANCELLED\"}";
+
+        mvc.perform(patch("/api/orders/{id}/status", order.id())
+                .contentType(MediaType.APPLICATION_JSON).content(cancel)).andExpect(status().isOk());
+        mvc.perform(patch("/api/orders/{id}/status", order.id())
+                .contentType(MediaType.APPLICATION_JSON).content(cancel)).andExpect(status().isConflict());
+
+        assertThat(stockOf(shirtId)).isEqualTo(5);
+    }
+
+    @Test
+    void invalidRequestListsTheFieldErrors() throws Exception {
+        mvc.perform(post("/api/orders").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"customerEmail\":\"not-an-email\",\"items\":[]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.customerEmail").exists())
+                .andExpect(jsonPath("$.errors.items").exists());
+    }
+
+    @Test
+    void unknownOrderIsNotFound() throws Exception {
+        mvc.perform(get("/api/orders/{id}", 999_999)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void parallelOrdersNeverSellMoreThanTheStock() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        try {
+            List<Callable<Boolean>> buyers = new ArrayList<>();
+            for (int i = 0; i < 12; i++) {
+                buyers.add(() -> {
+                    try {
+                        service.place(request(shirtId, 1));
+                        return true;
+                    } catch (ConflictException soldOut) {
+                        return false;
+                    }
+                });
+            }
+            int sold = 0;
+            for (Future<Boolean> result : pool.invokeAll(buyers)) {
+                if (result.get()) {
+                    sold++;
+                }
+            }
+            assertThat(sold).isEqualTo(5);
+            assertThat(stockOf(shirtId)).isZero();
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    private static OrderRequest request(Long productId, int quantity) {
+        return new OrderRequest("buyer@example.com", List.of(new OrderRequest.Line(productId, quantity)));
+    }
+
+    private int stockOf(Long productId) {
+        return products.findById(productId).orElseThrow().getStock();
+    }
+}
+@@@ T/order/CustomerOrderTest.java
+package ~P.order;
+
+import ~P.common.ConflictException;
+import ~P.product.Product;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/** Business rules only: no Spring and no database. */
+class CustomerOrderTest {
+
+    private final Product shirt = new Product("SHIRT-1", "Shirt", new BigDecimal("499.50"), 3);
+    private final CustomerOrder order = new CustomerOrder("buyer@example.com");
+
+    @Test
+    void addingAnItemReservesStockAndUpdatesTheTotal() {
+        order.addItem(shirt, 2);
+
+        assertThat(shirt.getStock()).isEqualTo(1);
+        assertThat(order.getTotal()).isEqualByComparingTo("999.00");
+    }
+
+    @Test
+    void cannotOrderMoreThanTheStock() {
+        assertThatThrownBy(() -> order.addItem(shirt, 4)).isInstanceOf(ConflictException.class);
+
+        assertThat(shirt.getStock()).isEqualTo(3);
+        assertThat(order.getItems()).isEmpty();
+    }
+
+    @Test
+    void shippedOrderCannotBeCancelled() {
+        order.moveTo(OrderStatus.SHIPPED);
+
+        assertThatThrownBy(() -> order.moveTo(OrderStatus.CANCELLED)).isInstanceOf(ConflictException.class);
+    }
+}
+@@@ T/order/OrderServiceTest.java
+package ~P.order;
+
+import ~P.common.NotFoundException;
+import ~P.product.ProductRepository;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class OrderServiceTest {
+
+    @Mock
+    private OrderRepository orders;
+    @Mock
+    private ProductRepository products;
+    @InjectMocks
+    private OrderService service;
+
+    @Test
+    void unknownProductIsRejectedAndNothingIsSaved() {
+        when(products.findAllForUpdate(anyCollection())).thenReturn(List.of());
+        OrderRequest request = new OrderRequest("buyer@example.com", List.of(new OrderRequest.Line(99L, 1)));
+
+        assertThatThrownBy(() -> service.place(request)).isInstanceOf(NotFoundException.class);
+
+        verify(orders, never()).save(any());
+    }
+}
+@@@ src/test/resources/application.properties
+spring.datasource.url=jdbc:h2:mem:orderhub;MODE=MySQL;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=10000
+spring.datasource.username=sa
+spring.datasource.password=
+spring.jpa.hibernate.ddl-auto=create-drop
+spring.jpa.open-in-view=false
